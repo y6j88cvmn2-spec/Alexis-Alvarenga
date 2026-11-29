@@ -1,0 +1,98 @@
+
+local packetValue = initValue
+local packetRemote = nil
+local packetPayload = table.create(initValue, function() end)
+
+local alive = true
+local fireserving = false
+local fireThread = nil
+
+local function stopFireServer()
+	fireserving = false
+	if fireThread then
+		pcall(task.cancel, fireThread)
+		fireThread = nil
+	end
+end
+
+local function startFireServer()
+	if fireserving or not alive then return end
+	local remote = packetRemote
+	if not remote then return end
+	fireserving = true
+	if not packetPayload then
+		packetPayload = table.create(packetValue, function() end)
+	end
+	fireThread = task.spawn(function()
+		while fireserving and alive do
+			local currentPayload = packetPayload
+			for _ = 1, 3 do
+				pcall(function() remote:FireServer(currentPayload) end)
+			end
+			task.wait(0.01)
+		end
+	end)
+end
+
+local function readValue()
+	local n = tonumber((packetPowerBox.Text:gsub("[^%d]", "")))
+	n = math.clamp(math.floor(n or packetValue or DEFAULT_VALUE), MIN_V, MAX_V)
+	packetPowerBox.Text = tostring(n)
+	packetValue = n
+	packetPayload = table.create(n, function() end)
+	return n
+end
+
+packetPowerBox.FocusLost:Connect(function()
+	readValue()
+	saveCfg("value", packetValue)
+end)
+
+local packetValue = initValue
+local packetRemote = nil
+local packetPayload = table.create(initValue, function() end)
+
+local alive = true
+local fireserving = false
+local fireThread = nil
+
+local function stopFireServer()
+	fireserving = false
+	if fireThread then
+		pcall(task.cancel, fireThread)
+		fireThread = nil
+	end
+end
+
+local function startFireServer()
+	if fireserving or not alive then return end
+	local remote = packetRemote
+	if not remote then return end
+	fireserving = true
+	if not packetPayload then
+		packetPayload = table.create(packetValue, function() end)
+	end
+	fireThread = task.spawn(function()
+		while fireserving and alive do
+			local currentPayload = packetPayload
+			for _ = 1, 3 do
+				pcall(function() remote:FireServer(currentPayload) end)
+			end
+			task.wait(0.01)
+		end
+	end)
+end
+
+local function readValue()
+	local n = tonumber((packetPowerBox.Text:gsub("[^%d]", "")))
+	n = math.clamp(math.floor(n or packetValue or DEFAULT_VALUE), MIN_V, MAX_V)
+	packetPowerBox.Text = tostring(n)
+	packetValue = n
+	packetPayload = table.create(n, function() end)
+	return n
+end
+
+packetPowerBox.FocusLost:Connect(function()
+	readValue()
+	saveCfg("value", packetValue)
+end)
