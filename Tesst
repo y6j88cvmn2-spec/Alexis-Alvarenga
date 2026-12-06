@@ -103,7 +103,7 @@ local function guiParent()
 end
 
 local gui = New("ScreenGui", {
-    Name = "Hub   PacketLagger",
+    Name = "WorldHub   PacketLagger",
     ResetOnSpawn = false,
     DisplayOrder = 2147483000,
     IgnoreGuiInset = true,
@@ -147,7 +147,7 @@ New("TextLabel", {
 
 New("TextLabel", {
     BackgroundTransparency = 1,
-    Text = "WorldHub   PACKET LAGGER",
+    Text = "Hub   PACKET LAGGER",
     TextSize = 9,
     TextColor3 = Color3.fromRGB(220, 220, 225),
     Font = Enum.Font.GothamBold,
