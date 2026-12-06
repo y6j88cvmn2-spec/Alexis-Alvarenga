@@ -1,0 +1,1119 @@
+if not game:IsLoaded() then
+	game.Loaded:Wait()
+end
+
+local _env = (getgenv and getgenv()) or _G
+if _env.__MobyCleanup then
+	pcall(_env.__MobyCleanup)
+	_env.__MobyCleanup = nil
+end
+
+local Players           = game:GetService("Players")
+local UIS               = game:GetService("UserInputService")
+local TS                = game:GetService("TweenService")
+local RunService        = game:GetService("RunService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local HttpService       = game:GetService("HttpService")
+local Stats             = game:GetService("Stats")
+local CoreGui           = game:GetService("CoreGui")
+
+local LP = Players.LocalPlayer
+
+local CAN_WRITE  = type(writefile)           == "function"
+local CAN_READ   = type(readfile)            == "function" and type(isfile) == "function"
+local CAN_HUI    = type(gethui)              == "function"
+local CAN_STEAL  = type(fireproximityprompt) == "function"
+
+local CONFIG_FILE  = "MobyPacketLagger.json"
+local PC_POWER     = 45000
+local MOBILE_POWER = 18000
+local MIN_POWER    = 1000
+local MAX_POWER    = 1000000
+
+local DEFAULT = {
+	power       = 10000,
+	preset      = "Custom",   
+	keybind     = "F",
+	gamepadBind = "ButtonR2",
+	scale       = 1.0,
+	cframeMode  = false,
+	cfStuds     = 1.2,
+	autoSteal   = false,
+	stealRadius = 15,
+	posXS       = 0.5,
+	posX        = 0,
+	posYS       = 0.5,
+	posY        = 0,
+}
+
+local cfg = {}
+for k, v in pairs(DEFAULT) do cfg[k] = v end
+
+local function readCfg()
+	if not CAN_READ then return end
+	local ok, raw = pcall(function()
+		if isfile(CONFIG_FILE) then return readfile(CONFIG_FILE) end
+	end)
+	if not (ok and type(raw) == "string" and #raw > 2) then return end
+	local ok2, data = pcall(function() return HttpService:JSONDecode(raw) end)
+	if not (ok2 and type(data) == "table") then return end
+	for k in pairs(DEFAULT) do
+		if data[k] ~= nil then cfg[k] = data[k] end
+	end
+end
+
+local savePending = false
+local function saveCfg()
+	if not CAN_WRITE then return end
+	if savePending then return end
+	savePending = true
+	task.delay(0.4, function()
+		savePending = false
+		pcall(function()
+			writefile(CONFIG_FILE, HttpService:JSONEncode(cfg))
+		end)
+	end)
+end
+
+readCfg()
+
+local function guiParent()
+	if CAN_HUI then
+		local ok, h = pcall(gethui)
+		if ok and h then return h end
+	end
+	local ok2 = pcall(function() return CoreGui.Name end)
+	if ok2 then
+		local ok3, h3 = pcall(function()
+			return CoreGui
+		end)
+		if ok3 and h3 then return h3 end
+	end
+	return LP:WaitForChild("PlayerGui")
+end
+
+local function clampPower(v)
+	local n = tonumber(v)
+	if not n then return cfg.power end
+	return math.clamp(math.floor(n), MIN_POWER, MAX_POWER)
+end
+
+local function formatPower(n)
+	if n >= 1000 then
+		local k = n / 1000
+		if k == math.floor(k) then return math.floor(k) .. "k" end
+		return string.format("%.1fk", k)
+	end
+	return tostring(n)
+end
+
+local function parsePower(t)
+	t = tostring(t or ""):lower():gsub("%s", "")
+	if t:sub(-1) == "k" then
+		local n = tonumber(t:sub(1, -2))
+		if n then return math.floor(n * 1000) end
+	end
+	return tonumber(t)
+end
+
+local function getPresetPower()
+	if cfg.preset == "PC"     then return PC_POWER     end
+	if cfg.preset == "Mobile" then return MOBILE_POWER end
+	return cfg.power
+end
+
+local Event = nil
+
+local function resolveEvent()
+	pcall(function()
+		local pkgs = ReplicatedStorage:FindFirstChild("Packages")
+			or ReplicatedStorage:WaitForChild("Packages", 5)
+		if not pkgs then return end
+		local net = pkgs:FindFirstChild("Net") or pkgs:WaitForChild("Net", 5)
+		if not net then return end
+		local kids = net:GetChildren()
+		Event = kids[6]
+		if not Event or not (Event:IsA("RemoteEvent") or Event:IsA("RemoteFunction")) then
+			for _, c in ipairs(kids) do
+				if c:IsA("RemoteEvent") then Event = c; break end
+			end
+		end
+	end)
+	return Event
+end
+task.spawn(resolveEvent)
+
+local lagging   = false
+local lagThread = nil
+
+local function startLag()
+	if lagging then return end
+	if not Event then resolveEvent() end
+	if not Event then return end
+	lagging = true
+	local power   = clampPower(getPresetPower())
+	local payload = table.create(math.max(power, 100), function() end)
+	lagThread = task.spawn(function()
+		while lagging do
+			for _ = 1, 3 do
+				pcall(function() Event:FireServer(payload) end)
+			end
+			task.wait(0.01)
+		end
+	end)
+end
+
+local function stopLag()
+	if not lagging then return end
+	lagging = false
+	if lagThread then
+		pcall(task.cancel, lagThread)
+		lagThread = nil
+	end
+end
+
+local cfConn = nil
+
+local function stopCFrame()
+	if cfConn then cfConn:Disconnect(); cfConn = nil end
+end
+
+local function startCFrame()
+	stopCFrame()
+	cfConn = RunService.Heartbeat:Connect(function()
+		if not cfg.cframeMode or not lagging then return end
+		local char = LP.Character
+		local root = char and char:FindFirstChild("HumanoidRootPart")
+		if not root then return end
+		local hum = char:FindFirstChildOfClass("Humanoid")
+		if not hum then return end
+		local move = hum.MoveDirection
+		if move.Magnitude > 0.05 then
+			root.CFrame = root.CFrame + move.Unit * cfg.cfStuds
+		end
+	end)
+end
+
+local stealThread = nil
+local stealActive = false
+
+local function stopSteal()
+	stealActive = false
+	if stealThread then pcall(task.cancel, stealThread); stealThread = nil end
+end
+
+local function getStealPrompt(podium)
+	local base = podium:FindFirstChild("Base")
+	local spawn = base and base:FindFirstChild("Spawn")
+	local att   = spawn and spawn:FindFirstChild("PromptAttachment")
+	if not att then return nil end
+	for _, child in ipairs(att:GetChildren()) do
+		if child:IsA("ProximityPrompt") and child.Enabled
+		and (child.ActionText == "Steal" or child.ActionText:lower():find("steal")) then
+			return child, spawn
+		end
+	end
+	return nil
+end
+
+local function startSteal()
+	if not CAN_STEAL then return end
+	if stealThread then return end
+	stealActive = true
+	stealThread = task.spawn(function()
+		while stealActive do
+			pcall(function()
+				local char  = LP.Character
+				local hrp   = char and char:FindFirstChild("HumanoidRootPart")
+				if not hrp then return end
+				if LP:GetAttribute("Stealing") then return end
+				local plots = workspace:FindFirstChild("Plots")
+				if not plots then return end
+				for _, plot in ipairs(plots:GetChildren()) do
+					local sign  = plot:FindFirstChild("PlotSign")
+					local ownLbl = sign and sign:FindFirstChild("YourBase")
+					if ownLbl and ownLbl:IsA("BillboardGui") and ownLbl.Enabled then
+						continue
+					end
+					local podiums = plot:FindFirstChild("AnimalPodiums")
+					if not podiums then continue end
+					for _, pod in ipairs(podiums:GetChildren()) do
+						local prompt, spawnPart = getStealPrompt(pod)
+						if prompt and spawnPart then
+							local dist = (spawnPart.Position - hrp.Position).Magnitude
+							if dist <= cfg.stealRadius then
+								pcall(fireproximityprompt, prompt)
+							end
+						end
+					end
+				end
+			end)
+			task.wait(0.1)
+		end
+		stealThread = nil
+	end)
+end
+
+local C = {
+	bg        = Color3.fromRGB(8,  8,  12),
+	surface   = Color3.fromRGB(18, 18, 26),
+	header    = Color3.fromRGB(14, 14, 22),
+	border    = Color3.fromRGB(80, 160, 255),
+	borderDim = Color3.fromRGB(40, 70, 120),
+	accent    = Color3.fromRGB(100, 185, 255),
+	accentHi  = Color3.fromRGB(160, 215, 255),
+	text      = Color3.fromRGB(240, 245, 255),
+	dim       = Color3.fromRGB(130, 150, 180),
+	on        = Color3.fromRGB(40,  215, 100),
+	onDim     = Color3.fromRGB(20,  90,  45),
+	off       = Color3.fromRGB(55,  55,  80),
+	red       = Color3.fromRGB(220, 55,  55),
+	redDim    = Color3.fromRGB(100, 20,  20),
+	steal     = Color3.fromRGB(255, 180, 40),
+	stealDim  = Color3.fromRGB(90,  60,  10),
+	inputBg   = Color3.fromRGB(22, 22, 32),
+}
+
+local function New(cls, props, children)
+	local o = Instance.new(cls)
+	for k, v in pairs(props or {}) do o[k] = v end
+	for _, c in ipairs(children or {}) do c.Parent = o end
+	return o
+end
+
+local function corner(o, r)
+	return New("UICorner", { CornerRadius = UDim.new(0, r or 10), Parent = o })
+end
+
+local function stroke(o, col, th)
+	return New("UIStroke", {
+		Color     = col or C.border,
+		Thickness = th  or 1.5,
+		Parent    = o,
+	})
+end
+
+local function label(parent, props)
+	props.BackgroundTransparency = 1
+	props.Font           = props.Font           or Enum.Font.GothamBold
+	props.TextSize       = props.TextSize        or 11
+	props.TextColor3     = props.TextColor3      or C.text
+	props.TextXAlignment = props.TextXAlignment  or Enum.TextXAlignment.Left
+	props.Parent         = parent
+	return New("TextLabel", props)
+end
+
+local function btn(parent, props)
+	props.AutoButtonColor = (props.AutoButtonColor == nil) and false or props.AutoButtonColor
+	props.Font            = props.Font        or Enum.Font.GothamBold
+	props.TextSize        = props.TextSize    or 12
+	props.TextColor3      = props.TextColor3  or C.text
+	props.BorderSizePixel = 0
+	props.Parent          = parent
+	return New("TextButton", props)
+end
+
+local function tween(o, dur, props)
+	TS:Create(o, TweenInfo.new(dur, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), props):Play()
+end
+
+pcall(function()
+	local parent = guiParent()
+	local old = parent:FindFirstChild("MobyPacketLagger")
+	if old then old:Destroy() end
+end)
+
+local gui = New("ScreenGui", {
+	Name           = "WorldHub PacketLagger",
+	ResetOnSpawn   = false,
+	IgnoreGuiInset = true,
+	ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+	DisplayOrder   = 9999,
+	Parent         = guiParent(),
+})
+
+local W, H      = 310, 230
+local SET_H     = 290
+local HEADER_H  = 42
+local MINI_H    = HEADER_H + 2
+
+local Root = New("Frame", {
+	Name                   = "Root",
+	Size                   = UDim2.fromOffset(W, H),
+	Position               = UDim2.new(cfg.posXS, cfg.posX, cfg.posYS, cfg.posY),
+	AnchorPoint            = Vector2.new(0.5, 0.5),
+	BackgroundTransparency = 1,
+	Active                 = true,
+	Parent                 = gui,
+})
+
+local RootScale = New("UIScale", { Scale = cfg.scale, Parent = Root })
+
+local Main = New("Frame", {
+	Name             = "Main",
+	Size             = UDim2.fromOffset(W, H),
+	BackgroundColor3 = C.bg,
+	BorderSizePixel  = 0,
+	ClipsDescendants = true,
+	Active           = true,
+	ZIndex           = 10,
+	Parent           = Root,
+})
+corner(Main, 14)
+local mainStroke = stroke(Main, C.border, 1.8)
+
+New("UIGradient", {
+	Color    = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, C.surface),
+		ColorSequenceKeypoint.new(1, C.bg),
+	}),
+	Rotation = 90,
+	Parent   = Main,
+})
+
+local Header = New("Frame", {
+	Size             = UDim2.new(1, 0, 0, HEADER_H),
+	BackgroundColor3 = C.header,
+	BorderSizePixel  = 0,
+	ZIndex           = 15,
+	Parent           = Main,
+})
+corner(Header, 14)
+
+New("Frame", {
+	Size             = UDim2.new(1, 0, 0, 14),
+	Position         = UDim2.new(0, 0, 1, -14),
+	BackgroundColor3 = C.header,
+	BorderSizePixel  = 0,
+	ZIndex           = 14,
+	Parent           = Header,
+})
+
+New("Frame", {
+	Size             = UDim2.new(1, 0, 0, 1),
+	Position         = UDim2.new(0, 0, 1, -1),
+	BackgroundColor3 = C.border,
+	BorderSizePixel  = 0,
+	ZIndex           = 16,
+	Parent           = Header,
+})
+
+label(Header, {
+	Text     = " Moby Packet",
+	Font     = Enum.Font.GothamBlack,
+	TextSize = 14,
+	Position = UDim2.fromOffset(12, 0),
+	Size     = UDim2.new(0, 160, 1, 0),
+	ZIndex   = 16,
+})
+
+local PingLabel = label(Header, {
+	Text           = "0 ms",
+	Font           = Enum.Font.Gotham,
+	TextSize       = 10,
+	TextColor3     = C.dim,
+	TextXAlignment = Enum.TextXAlignment.Right,
+	Position       = UDim2.new(1, -88, 0, 0),
+	Size           = UDim2.fromOffset(55, HEADER_H),
+	ZIndex         = 16,
+})
+
+local TimerLabel = label(Header, {
+	Text           = "00:00",
+	Font           = Enum.Font.Gotham,
+	TextSize       = 10,
+	TextColor3     = C.dim,
+	TextXAlignment = Enum.TextXAlignment.Right,
+	Position       = UDim2.new(1, -34, 0, 0),
+	Size           = UDim2.fromOffset(28, HEADER_H),
+	ZIndex         = 16,
+})
+
+local MinBtn = btn(Header, {
+	Size             = UDim2.fromOffset(22, 22),
+	Position         = UDim2.new(1, -26, 0.5, -11),
+	BackgroundColor3 = C.inputBg,
+	Text             = "−",
+	Font             = Enum.Font.GothamBlack,
+	TextSize         = 14,
+	TextColor3       = C.dim,
+	ZIndex           = 17,
+})
+corner(MinBtn, 7)
+stroke(MinBtn, C.borderDim, 1)
+
+local MiniActivate = btn(Header, {
+	Size             = UDim2.fromOffset(90, 26),
+	Position         = UDim2.new(1, -122, 0.5, -13),
+	BackgroundColor3 = C.off,
+	Text             = "ACTIVATE",
+	Font             = Enum.Font.GothamBlack,
+	TextSize         = 11,
+	TextColor3       = C.accent,
+	Visible          = false,
+	ZIndex           = 17,
+})
+corner(MiniActivate, 7)
+local miniActStroke = stroke(MiniActivate, C.border, 1.5)
+
+local Body = New("Frame", {
+	Position               = UDim2.fromOffset(0, HEADER_H + 1),
+	Size                   = UDim2.new(1, 0, 1, -(HEADER_H + 1)),
+	BackgroundTransparency = 1,
+	ZIndex                 = 10,
+	Parent                 = Main,
+})
+
+local TabBar = New("Frame", {
+	Position         = UDim2.fromOffset(12, 10),
+	Size             = UDim2.new(1, -24, 0, 28),
+	BackgroundColor3 = C.inputBg,
+	BorderSizePixel  = 0,
+	ZIndex           = 11,
+	Parent           = Body,
+})
+corner(TabBar, 8)
+stroke(TabBar, C.borderDim, 1)
+
+local tabW    = (W - 24) / 3
+local TabBtns = {}
+
+for i, name in ipairs({ "PC", "Mobile", "Custom" }) do
+	local t = btn(TabBar, {
+		Size             = UDim2.fromOffset(tabW - 2, 24),
+		Position         = UDim2.fromOffset((i - 1) * tabW + 1, 2),
+		BackgroundColor3 = C.off,
+		Text             = name,
+		Font             = Enum.Font.GothamBold,
+		TextSize         = 11,
+		TextColor3       = C.dim,
+		ZIndex           = 12,
+	})
+	corner(t, 6)
+	TabBtns[name] = t
+end
+
+label(Body, {
+	Text       = "POWER",
+	TextSize   = 9,
+	TextColor3 = C.dim,
+	Position   = UDim2.fromOffset(14, 46),
+	Size       = UDim2.fromOffset(60, 14),
+	ZIndex     = 11,
+})
+
+local PowerRow = New("Frame", {
+	Position         = UDim2.fromOffset(12, 62),
+	Size             = UDim2.new(1, -24, 0, 32),
+	BackgroundColor3 = C.inputBg,
+	BorderSizePixel  = 0,
+	ZIndex           = 11,
+	Parent           = Body,
+})
+corner(PowerRow, 8)
+stroke(PowerRow, C.borderDim, 1)
+
+local MinusBtn = btn(PowerRow, {
+	Size                   = UDim2.fromOffset(32, 32),
+	BackgroundTransparency = 1,
+	Text                   = "−",
+	Font                   = Enum.Font.GothamBold,
+	TextSize               = 18,
+	ZIndex                 = 12,
+})
+
+local PlusBtnP = btn(PowerRow, {
+	Size                   = UDim2.fromOffset(32, 32),
+	Position               = UDim2.new(1, -32, 0, 0),
+	BackgroundTransparency = 1,
+	Text                   = "+",
+	Font                   = Enum.Font.GothamBold,
+	TextSize               = 18,
+	ZIndex                 = 12,
+})
+
+local PowerBox = New("TextBox", {
+	Position               = UDim2.fromOffset(34, 0),
+	Size                   = UDim2.new(1, -68, 1, 0),
+	BackgroundTransparency = 1,
+	Text                   = formatPower(cfg.power),
+	Font                   = Enum.Font.GothamBlack,
+	TextSize               = 15,
+	TextColor3             = C.accentHi,
+	ClearTextOnFocus       = false,
+	TextXAlignment         = Enum.TextXAlignment.Center,
+	ZIndex                 = 12,
+	Parent                 = PowerRow,
+})
+
+local ActivateBtn = btn(Body, {
+	Position         = UDim2.fromOffset(12, 104),
+	Size             = UDim2.new(1, -24, 0, 44),
+	BackgroundColor3 = C.off,
+	Text             = "ACTIVATE",
+	Font             = Enum.Font.GothamBlack,
+	TextSize         = 18,
+	TextColor3       = C.accent,
+	ZIndex           = 11,
+	Parent           = Body,
+})
+corner(ActivateBtn, 10)
+local actStroke = stroke(ActivateBtn, C.border, 2)
+
+local RowBtns = New("Frame", {
+	Position               = UDim2.fromOffset(12, 158),
+	Size                   = UDim2.new(1, -24, 0, 32),
+	BackgroundTransparency = 1,
+	ZIndex                 = 11,
+	Parent                 = Body,
+})
+
+local StealBtn = btn(RowBtns, {
+	Size             = UDim2.new(0.62, -4, 1, 0),
+	BackgroundColor3 = C.stealDim,
+	Text             = CAN_STEAL and "⦿ AUTO STEAL" or "⦿ STEAL (N/A)",
+	Font             = Enum.Font.GothamBold,
+	TextSize         = 12,
+	TextColor3       = CAN_STEAL and C.steal or C.dim,
+	ZIndex           = 12,
+})
+corner(StealBtn, 8)
+local stealStroke = stroke(StealBtn, CAN_STEAL and C.steal or C.borderDim, 1.5)
+
+local SettingsBtn = btn(RowBtns, {
+	Size             = UDim2.new(0.38, 0, 1, 0),
+	Position         = UDim2.new(0.62, 4, 0, 0),
+	BackgroundColor3 = C.inputBg,
+	Text             = "⚙ SETTINGS",
+	Font             = Enum.Font.GothamBold,
+	TextSize         = 11,
+	TextColor3       = C.dim,
+	ZIndex           = 12,
+})
+corner(SettingsBtn, 8)
+stroke(SettingsBtn, C.borderDim, 1)
+
+local SetPanel = New("Frame", {
+	Name             = "Settings",
+	Size             = UDim2.fromOffset(W, 0),
+	Position         = UDim2.fromOffset(0, H + 6),
+	BackgroundColor3 = C.bg,
+	BorderSizePixel  = 0,
+	ClipsDescendants = true,
+	ZIndex           = 8,
+	Parent           = Root,
+})
+corner(SetPanel, 14)
+stroke(SetPanel, C.border, 1.8)
+New("UIGradient", {
+	Color    = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, C.surface),
+		ColorSequenceKeypoint.new(1, C.bg),
+	}),
+	Rotation = 90,
+	Parent   = SetPanel,
+})
+
+local SetInner = New("Frame", {
+	Size                   = UDim2.fromOffset(W, SET_H),
+	BackgroundTransparency = 1,
+	Parent                 = SetPanel,
+})
+
+label(SetInner, {
+	Text       = "SETTINGS",
+	Font       = Enum.Font.GothamBlack,
+	TextSize   = 12,
+	TextColor3 = C.accentHi,
+	Position   = UDim2.fromOffset(14, 10),
+	Size       = UDim2.new(1, -28, 0, 20),
+	ZIndex     = 9,
+})
+
+label(SetInner, {
+	Text       = "WALK MODE",
+	TextSize   = 9,
+	TextColor3 = C.dim,
+	Position   = UDim2.fromOffset(14, 36),
+	Size       = UDim2.fromOffset(100, 14),
+	ZIndex     = 9,
+})
+
+local ModeRow = New("Frame", {
+	Position         = UDim2.fromOffset(12, 52),
+	Size             = UDim2.new(1, -24, 0, 28),
+	BackgroundColor3 = C.inputBg,
+	BorderSizePixel  = 0,
+	ZIndex           = 9,
+	Parent           = SetInner,
+})
+corner(ModeRow, 8)
+stroke(ModeRow, C.borderDim, 1)
+
+local NormalBtn = btn(ModeRow, {
+	Size             = UDim2.new(0.5, -1, 1, 0),
+	BackgroundColor3 = C.off,
+	Text             = "Normal",
+	Font             = Enum.Font.GothamBold,
+	TextSize         = 11,
+	ZIndex           = 10,
+})
+corner(NormalBtn, 7)
+
+local CFrameBtn = btn(ModeRow, {
+	Size             = UDim2.new(0.5, -1, 1, 0),
+	Position         = UDim2.new(0.5, 1, 0, 0),
+	BackgroundColor3 = C.off,
+	Text             = "CFrame Walk",
+	Font             = Enum.Font.GothamBold,
+	TextSize         = 11,
+	ZIndex           = 10,
+})
+corner(CFrameBtn, 7)
+
+label(SetInner, {
+	Text       = "KEYBIND",
+	TextSize   = 9,
+	TextColor3 = C.dim,
+	Position   = UDim2.fromOffset(14, 88),
+	Size       = UDim2.fromOffset(80, 14),
+	ZIndex     = 9,
+})
+
+local KeyBtn = btn(SetInner, {
+	Position         = UDim2.fromOffset(12, 104),
+	Size             = UDim2.new(1, -24, 0, 28),
+	BackgroundColor3 = C.inputBg,
+	Text             = "KEY · " .. cfg.keybind,
+	Font             = Enum.Font.GothamBold,
+	TextSize         = 12,
+	TextColor3       = C.accentHi,
+	ZIndex           = 9,
+})
+corner(KeyBtn, 8)
+stroke(KeyBtn, C.borderDim, 1)
+
+label(SetInner, {
+	Text       = "STEAL RADIUS",
+	TextSize   = 9,
+	TextColor3 = C.dim,
+	Position   = UDim2.fromOffset(14, 140),
+	Size       = UDim2.fromOffset(100, 14),
+	ZIndex     = 9,
+})
+
+local RadiusRow = New("Frame", {
+	Position         = UDim2.fromOffset(12, 156),
+	Size             = UDim2.new(1, -24, 0, 28),
+	BackgroundColor3 = C.inputBg,
+	BorderSizePixel  = 0,
+	ZIndex           = 9,
+	Parent           = SetInner,
+})
+corner(RadiusRow, 8)
+stroke(RadiusRow, C.borderDim, 1)
+
+local RadiusMinus = btn(RadiusRow, {
+	Size = UDim2.fromOffset(28, 28), BackgroundTransparency = 1,
+	Text = "−", Font = Enum.Font.GothamBold, TextSize = 16, ZIndex = 10,
+})
+local RadiusPlus = btn(RadiusRow, {
+	Size = UDim2.fromOffset(28, 28), Position = UDim2.new(1, -28, 0, 0),
+	BackgroundTransparency = 1,
+	Text = "+", Font = Enum.Font.GothamBold, TextSize = 16, ZIndex = 10,
+})
+local RadiusLbl = label(RadiusRow, {
+	Text           = cfg.stealRadius .. " studs",
+	Font           = Enum.Font.GothamBold,
+	TextSize       = 12,
+	TextColor3     = C.steal,
+	TextXAlignment = Enum.TextXAlignment.Center,
+	Position       = UDim2.fromOffset(28, 0),
+	Size           = UDim2.new(1, -56, 1, 0),
+	ZIndex         = 10,
+})
+
+label(SetInner, {
+	Text       = "UI SCALE",
+	TextSize   = 9,
+	TextColor3 = C.dim,
+	Position   = UDim2.fromOffset(14, 192),
+	Size       = UDim2.fromOffset(80, 14),
+	ZIndex     = 9,
+})
+
+local ScaleRow = New("Frame", {
+	Position         = UDim2.fromOffset(12, 208),
+	Size             = UDim2.new(1, -24, 0, 28),
+	BackgroundColor3 = C.inputBg,
+	BorderSizePixel  = 0,
+	ZIndex           = 9,
+	Parent           = SetInner,
+})
+corner(ScaleRow, 8)
+stroke(ScaleRow, C.borderDim, 1)
+
+local ScaleMinus = btn(ScaleRow, {
+	Size = UDim2.fromOffset(28, 28), BackgroundTransparency = 1,
+	Text = "−", Font = Enum.Font.GothamBold, TextSize = 16, ZIndex = 10,
+})
+local ScalePlus = btn(ScaleRow, {
+	Size = UDim2.fromOffset(28, 28), Position = UDim2.new(1, -28, 0, 0),
+	BackgroundTransparency = 1,
+	Text = "+", Font = Enum.Font.GothamBold, TextSize = 16, ZIndex = 10,
+})
+local ScaleLbl = label(ScaleRow, {
+	Text           = math.floor(cfg.scale * 100) .. "%",
+	Font           = Enum.Font.GothamBold,
+	TextSize       = 12,
+	TextColor3     = C.accentHi,
+	TextXAlignment = Enum.TextXAlignment.Center,
+	Position       = UDim2.fromOffset(28, 0),
+	Size           = UDim2.new(1, -56, 1, 0),
+	ZIndex         = 10,
+})
+
+local SaveBtn = btn(SetInner, {
+	Position         = UDim2.fromOffset(12, 248),
+	Size             = UDim2.new(1, -24, 0, 30),
+	BackgroundColor3 = C.off,
+	Text             = CAN_WRITE and "SAVE CONFIG" or "SAVE (N/A)",
+	Font             = Enum.Font.GothamBlack,
+	TextSize         = 13,
+	TextColor3       = CAN_WRITE and C.accentHi or C.dim,
+	ZIndex           = 9,
+})
+corner(SaveBtn, 8)
+stroke(SaveBtn, C.border, 1.5)
+
+local minimized    = false
+local settingsOpen = false
+local listeningKey = false
+local kbCooldown   = false
+local startTime    = 0
+local pingRunning  = true
+
+local keybindKb = Enum.KeyCode[cfg.keybind]    or Enum.KeyCode.F
+local keybindGp = Enum.KeyCode[cfg.gamepadBind] or Enum.KeyCode.ButtonR2
+
+local function paintActivate()
+	if lagging then
+		ActivateBtn.Text             = "DEACTIVATE"
+		ActivateBtn.BackgroundColor3 = C.redDim
+		ActivateBtn.TextColor3       = C.red
+		actStroke.Color              = C.red
+		MiniActivate.Text             = "DEACTIVATE"
+		MiniActivate.BackgroundColor3 = C.redDim
+		MiniActivate.TextColor3       = C.red
+		miniActStroke.Color           = C.red
+	else
+		ActivateBtn.Text             = "ACTIVATE"
+		ActivateBtn.BackgroundColor3 = C.off
+		ActivateBtn.TextColor3       = C.accent
+		actStroke.Color              = C.border
+		MiniActivate.Text             = "ACTIVATE"
+		MiniActivate.BackgroundColor3 = C.off
+		MiniActivate.TextColor3       = C.accent
+		miniActStroke.Color           = C.border
+	end
+end
+
+local function paintSteal()
+	if cfg.autoSteal and CAN_STEAL then
+		StealBtn.BackgroundColor3 = C.stealDim
+		StealBtn.TextColor3       = C.steal
+		stealStroke.Color         = C.steal
+	else
+		StealBtn.BackgroundColor3 = C.inputBg
+		StealBtn.TextColor3       = C.dim
+		stealStroke.Color         = C.borderDim
+	end
+end
+
+local function paintMode()
+	if cfg.cframeMode then
+		CFrameBtn.BackgroundColor3 = C.border; CFrameBtn.TextColor3 = C.text
+		NormalBtn.BackgroundColor3 = C.off;    NormalBtn.TextColor3 = C.dim
+	else
+		NormalBtn.BackgroundColor3 = C.border; NormalBtn.TextColor3 = C.text
+		CFrameBtn.BackgroundColor3 = C.off;    CFrameBtn.TextColor3 = C.dim
+	end
+end
+
+local function paintTabs()
+	for name, t in pairs(TabBtns) do
+		if cfg.preset == name then
+			t.BackgroundColor3 = C.border; t.TextColor3 = C.text
+		else
+			t.BackgroundColor3 = C.off;    t.TextColor3 = C.dim
+		end
+	end
+	local locked          = cfg.preset ~= "Custom"
+	PowerBox.TextEditable = not locked
+	MinusBtn.Active       = not locked
+	PlusBtnP.Active       = not locked
+	PowerBox.TextColor3   = locked and C.dim or C.accentHi
+	if cfg.preset == "PC" then
+		PowerBox.Text = formatPower(PC_POWER)
+	elseif cfg.preset == "Mobile" then
+		PowerBox.Text = formatPower(MOBILE_POWER)
+	else
+		PowerBox.Text = formatPower(cfg.power)
+	end
+end
+
+local function setSettingsOpen(v)
+	settingsOpen           = v
+	local goal             = v and SET_H or 0
+	tween(SetPanel, 0.2, { Size = UDim2.fromOffset(W, goal) })
+	SettingsBtn.TextColor3 = v and C.accentHi or C.dim
+end
+
+local function setMinimized(v)
+	minimized = v
+	setSettingsOpen(false)
+	if v then
+		MinBtn.Text            = "+"
+		Body.Visible           = false
+		MiniActivate.Visible   = true
+		PingLabel.Visible      = false
+		TimerLabel.Visible     = false
+		tween(Main, 0.18, { Size = UDim2.fromOffset(W, MINI_H) })
+	else
+		MinBtn.Text            = "−"
+		Body.Visible           = true
+		MiniActivate.Visible   = false
+		PingLabel.Visible      = true
+		TimerLabel.Visible     = true
+		tween(Main, 0.18, { Size = UDim2.fromOffset(W, H) })
+	end
+end
+
+local function setRunning(on)
+	if on then
+		startLag()
+		if cfg.cframeMode then startCFrame() end
+		startTime = os.clock()
+	else
+		stopLag()
+		stopCFrame()
+		TimerLabel.Text      = "00:00"
+		TimerLabel.TextColor3 = C.dim
+	end
+	paintActivate()
+end
+
+task.spawn(function()
+	while pingRunning do
+		task.wait(1)
+		pcall(function()
+			local ping = Stats.Network.ServerStatsItem["Data Ping"]:GetValue()
+			PingLabel.Text = math.floor(ping) .. " ms"
+		end)
+		if lagging then
+			local e = math.floor(os.clock() - startTime)
+			TimerLabel.Text       = string.format("%02d:%02d", math.floor(e / 60), e % 60)
+			TimerLabel.TextColor3 = C.on
+		end
+	end
+end)
+
+for name, t in pairs(TabBtns) do
+	t.MouseButton1Click:Connect(function()
+		cfg.preset = name
+		paintTabs()
+		if lagging then stopLag(); startLag() end
+	end)
+end
+
+MinusBtn.MouseButton1Click:Connect(function()
+	if cfg.preset ~= "Custom" then return end
+	cfg.power = clampPower(cfg.power - 1000)
+	PowerBox.Text = formatPower(cfg.power)
+	if lagging then stopLag(); startLag() end
+end)
+
+PlusBtnP.MouseButton1Click:Connect(function()
+	if cfg.preset ~= "Custom" then return end
+	cfg.power = clampPower(cfg.power + 1000)
+	PowerBox.Text = formatPower(cfg.power)
+	if lagging then stopLag(); startLag() end
+end)
+
+PowerBox.FocusLost:Connect(function()
+	if cfg.preset ~= "Custom" then return end
+	local n = parsePower(PowerBox.Text)
+	if n then
+		cfg.power     = clampPower(n)
+		PowerBox.Text = formatPower(cfg.power)
+		if lagging then stopLag(); startLag() end
+	else
+		PowerBox.Text = formatPower(cfg.power)
+	end
+end)
+
+ActivateBtn.MouseButton1Click:Connect(function()
+	setRunning(not lagging)
+end)
+
+StealBtn.MouseButton1Click:Connect(function()
+	if not CAN_STEAL then return end
+	cfg.autoSteal = not cfg.autoSteal
+	paintSteal()
+	if cfg.autoSteal then startSteal() else stopSteal() end
+end)
+
+SettingsBtn.MouseButton1Click:Connect(function()
+	setSettingsOpen(not settingsOpen)
+end)
+
+NormalBtn.MouseButton1Click:Connect(function()
+	cfg.cframeMode = false; paintMode(); stopCFrame()
+end)
+CFrameBtn.MouseButton1Click:Connect(function()
+	cfg.cframeMode = true; paintMode()
+	if lagging then startCFrame() end
+end)
+
+local function applyKey(input)
+	local name = input.KeyCode and input.KeyCode.Name
+	if not name or name == "Unknown" then return end
+	local isGp = name:find("Button") == 1 or name:find("DPad") == 1
+	if isGp then
+		keybindGp         = input.KeyCode
+		cfg.gamepadBind   = name
+		KeyBtn.Text       = "PAD · " .. name
+	else
+		keybindKb         = input.KeyCode
+		cfg.keybind       = name
+		KeyBtn.Text       = "KEY · " .. name
+	end
+	KeyBtn.TextColor3 = C.accentHi
+	listeningKey      = false
+end
+
+KeyBtn.MouseButton1Click:Connect(function()
+	listeningKey      = true
+	KeyBtn.Text       = "PRESS KEY..."
+	KeyBtn.TextColor3 = C.steal
+end)
+
+RadiusMinus.MouseButton1Click:Connect(function()
+	cfg.stealRadius = math.max(1, cfg.stealRadius - 1)
+	RadiusLbl.Text  = cfg.stealRadius .. " studs"
+end)
+RadiusPlus.MouseButton1Click:Connect(function()
+	cfg.stealRadius = math.min(200, cfg.stealRadius + 1)
+	RadiusLbl.Text  = cfg.stealRadius .. " studs"
+end)
+
+ScaleMinus.MouseButton1Click:Connect(function()
+	cfg.scale       = math.clamp(math.floor((cfg.scale - 0.05) * 100 + 0.5) / 100, 0.5, 1.9)
+	RootScale.Scale = cfg.scale
+	ScaleLbl.Text   = math.floor(cfg.scale * 100) .. "%"
+end)
+ScalePlus.MouseButton1Click:Connect(function()
+	cfg.scale       = math.clamp(math.floor((cfg.scale + 0.05) * 100 + 0.5) / 100, 0.5, 1.9)
+	RootScale.Scale = cfg.scale
+	ScaleLbl.Text   = math.floor(cfg.scale * 100) .. "%"
+end)
+
+SaveBtn.MouseButton1Click:Connect(function()
+	if not CAN_WRITE then return end
+	saveCfg()
+	SaveBtn.Text             = "SAVED ✓"
+	SaveBtn.BackgroundColor3 = C.onDim
+	SaveBtn.TextColor3       = C.on
+	task.delay(1.2, function()
+		SaveBtn.Text             = "SAVE CONFIG"
+		SaveBtn.BackgroundColor3 = C.off
+		SaveBtn.TextColor3       = C.accentHi
+	end)
+end)
+
+MiniActivate.MouseButton1Click:Connect(function()
+	setRunning(not lagging)
+end)
+
+MinBtn.MouseButton1Click:Connect(function()
+	setMinimized(not minimized)
+end)
+
+UIS.InputBegan:Connect(function(input, gpe)
+	if listeningKey then
+		if input.UserInputType == Enum.UserInputType.Keyboard
+		or input.UserInputType == Enum.UserInputType.Gamepad1
+		or input.UserInputType == Enum.UserInputType.Gamepad2 then
+			applyKey(input)
+		end
+		return
+	end
+	if gpe or UIS:GetFocusedTextBox() then return end
+	if kbCooldown then return end
+	local kc = input.KeyCode
+	if kc == keybindKb or kc == keybindGp then
+		kbCooldown = true
+		setRunning(not lagging)
+		task.delay(0.3, function() kbCooldown = false end)
+	end
+end)
+
+local dragging, dragStart, rootStart = false, nil, nil
+
+Header.InputBegan:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1
+	or input.UserInputType == Enum.UserInputType.Touch then
+		dragging  = true
+		dragStart = input.Position
+		rootStart = Root.Position
+	end
+end)
+
+UIS.InputChanged:Connect(function(input)
+	if not dragging then return end
+	if input.UserInputType == Enum.UserInputType.MouseMovement
+	or input.UserInputType == Enum.UserInputType.Touch then
+		local d = input.Position - dragStart
+		Root.Position = UDim2.new(
+			rootStart.X.Scale, rootStart.X.Offset + d.X,
+			rootStart.Y.Scale, rootStart.Y.Offset + d.Y
+		)
+	end
+end)
+
+UIS.InputEnded:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1
+	or input.UserInputType == Enum.UserInputType.Touch then
+		if dragging then
+			local p = Root.Position
+			cfg.posXS = p.X.Scale;  cfg.posX = p.X.Offset
+			cfg.posYS = p.Y.Scale;  cfg.posY = p.Y.Offset
+		end
+		dragging = false
+	end
+end)
+
+_env.__MobyCleanup = function()
+	pingRunning = false
+	stopLag()
+	stopCFrame()
+	stopSteal()
+	pcall(function() gui:Destroy() end)
+	_env.__MobyCleanup = nil
+end
+
+paintActivate()
+paintSteal()
+paintMode()
+paintTabs()
+setSettingsOpen(false)
+
+if cfg.autoSteal and CAN_STEAL then startSteal() end
+
+print(string.format(
+	"[Moby] ready · key: %s · write: %s · steal: %s · hui: %s",
+	cfg.keybind,
+	tostring(CAN_WRITE),
+	tostring(CAN_STEAL),
+	tostring(CAN_HUI)
+))
