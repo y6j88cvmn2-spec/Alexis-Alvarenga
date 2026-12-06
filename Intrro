@@ -1,0 +1,641 @@
+--- leaked by https://discord.gg/nN2v7GbjNu
+-- ================================================================
+-- XLU0 DUELS INTRO (standalone)
+-- ================================================================
+local Players          = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local TweenService     = game:GetService("TweenService")
+local RunService       = game:GetService("RunService")
+local SoundService     = game:GetService("SoundService")
+local HttpService      = game:GetService("HttpService")
+
+local LP        = Players.LocalPlayer
+local PlayerGui = LP:WaitForChild("PlayerGui")
+
+local Xlu0AutoMobile = UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
+
+-- Theme (used to tint Toji pieces + intro title sweep)
+_G.Xlu0ThemeColors = _G.Xlu0ThemeColors or {
+    PURPLE = Color3.fromRGB(207, 159, 255),
+    BLUE   = Color3.fromRGB(58, 128, 245),
+    RED    = Color3.fromRGB(232, 52, 68),
+    PINK   = Color3.fromRGB(255, 105, 180),
+    YELLOW = Color3.fromRGB(255, 214, 0),
+    GREY   = Color3.fromRGB(90, 90, 90),
+    WHITE  = Color3.fromRGB(255, 255, 255),
+    FOREST = Color3.fromRGB(46, 139, 87),
+}
+_G.Xlu0ThemeName = _G.Xlu0ThemeName or "WHITE"
+
+-- Minimal menu shell that intro transitions into
+local FULL_MAIN_SIZE = UDim2.new(0, 356, 0, 536)
+local Main = Instance.new("Frame")
+Main.Name = "Main"
+Main.AnchorPoint = Vector2.new(0, 0.5)
+Main.Size = FULL_MAIN_SIZE
+Main.Position = UDim2.new(0, 20, 0.5, 0)
+Main.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+Main.BorderSizePixel = 0
+Main.Visible = false
+Main.Parent = PlayerGui
+
+local MiniFrame = Instance.new("Frame")
+MiniFrame.Name = "MiniFrame"
+MiniFrame.Size = UDim2.new(0, 136, 0, 42)
+MiniFrame.Position = UDim2.new(0, 132, 0, 112)
+MiniFrame.BackgroundColor3 = Color3.fromRGB(18, 18, 22)
+MiniFrame.BorderSizePixel = 0
+MiniFrame.Visible = false
+MiniFrame.Parent = PlayerGui
+
+_G.__Xlu0DuelsMinimized = false
+
+-- ---------------- INTRO MUSIC SYSTEM ----------------
+selectedIntroMusic = 4
+_introEnabled = (_introEnabled ~= false)
+
+INTRO_MUSIC_OPTIONS = INTRO_MUSIC_OPTIONS or {
+    {name="Song 1", url="https://files.catbox.moe/mzvrir.mp3", file="Xlu0DuelsIntroSong_1.mp3"},
+    {name="Song 2", url="https://files.catbox.moe/2a7jyx.mp3", file="Xlu0DuelsIntroSong_2.mp3"},
+    {name="Song 3", url="https://files.catbox.moe/rcgr9f.mp3", file="Xlu0DuelsIntroSong_3.mp3"},
+    {name="Song 4", url="https://files.catbox.moe/t15e9o.mp3", file="Xlu0DuelsIntroSong_4.mp3"},
+    {name="Song 5", url="https://files.catbox.moe/6eigoh.mp3", file="Xlu0DuelsIntroSong_5.mp3"},
+    {name="Song 6", url="https://files.catbox.moe/dvjtjk.mp3", file="Xlu0DuelsIntroSong_6.mp3"},
+    {name="Song 7", url="https://files.catbox.moe/iyw1cb.mp3", file="Xlu0DuelsIntroSong_7.mp3"},
+}
+
+introPreviewSound    = nil
+introPlaybackSound   = nil
+introPreviewToken    = 0
+introPlaybackToken   = 0
+introSongCache       = introSongCache or {}
+introSongDownloading = introSongDownloading or {}
+
+function _safeNotify(msg)
+    -- no-op stub (was used by original UI)
+end
+
+function stopIntroPreview()
+    introPreviewToken = introPreviewToken + 1
+    if introPreviewSound then
+        pcall(function() introPreviewSound:Stop() end)
+        pcall(function() introPreviewSound:Destroy() end)
+        introPreviewSound = nil
+    end
+end
+
+function stopIntroPlayback()
+    introPlaybackToken = introPlaybackToken + 1
+    if introPlaybackSound then
+        pcall(function() introPlaybackSound:Stop() end)
+        pcall(function() introPlaybackSound:Destroy() end)
+        introPlaybackSound = nil
+    end
+end
+
+function cacheIntroSong(option, allowDownload)
+    if not option or not option.url or option.url == "" then return nil end
+    if not (writefile and getcustomasset) then return nil end
+
+    local fileName = option.file or ("Xlu0DuelsIntroSong_" .. tostring(option.name or "song") .. ".mp3")
+
+    local function loadExisting()
+        if introSongCache[fileName] then return introSongCache[fileName] end
+        local hasFile = false
+        pcall(function() hasFile = isfile and isfile(fileName) end)
+        if hasFile then
+            local ok = pcall(function() introSongCache[fileName] = getcustomasset(fileName) end)
+            if ok and introSongCache[fileName] then return introSongCache[fileName] end
+        end
+        return nil
+    end
+
+    local cached = loadExisting()
+    if cached then return cached end
+    if allowDownload == false then return nil end
+
+    if introSongDownloading[fileName] then
+        local waitStart = tick()
+        while introSongDownloading[fileName] and tick() - waitStart < 12 do task.wait(0.05) end
+        cached = loadExisting()
+        if cached then return cached end
+    end
+
+    introSongDownloading[fileName] = true
+    local ok = pcall(function()
+        if data and #data > 0 then
+            writefile(fileName, data)
+            introSongCache[fileName] = getcustomasset(fileName)
+        end
+    end)
+    introSongDownloading[fileName] = nil
+
+    if ok and introSongCache[fileName] then return introSongCache[fileName] end
+    return loadExisting()
+end
+
+function preloadIntroSongs()
+    task.spawn(function()
+        cacheIntroSong(INTRO_MUSIC_OPTIONS[selectedIntroMusic], true)
+        for _, option in ipairs(INTRO_MUSIC_OPTIONS) do
+            if option ~= INTRO_MUSIC_OPTIONS[selectedIntroMusic] then
+                cacheIntroSong(option, true)
+                task.wait(0.05)
+            end
+        end
+    end)
+end
+
+function makeIntroSoundFromId(soundId, name, parent)
+    if not soundId then return nil end
+    local sound = Instance.new("Sound")
+    sound.Name = name or "Xlu0DuelsIntroMusic"
+    sound.Volume = 0.65
+    sound.Looped = false
+    sound.SoundId = soundId
+    sound.Parent = parent or SoundService
+    return sound
+end
+
+function createIntroSound(option, fileName, parent, allowDownload)
+    if not option then return nil end
+    local soundId = cacheIntroSong(option, allowDownload)
+    if not soundId then return nil end
+    return makeIntroSoundFromId(soundId, fileName, parent)
+end
+
+function playIntroMusic()
+    stopIntroPreview()
+    stopIntroPlayback()
+    if not _introEnabled then return end
+    local option = INTRO_MUSIC_OPTIONS[selectedIntroMusic]
+    if not option then return end
+    local token = introPlaybackToken
+    task.spawn(function()
+        local sound = createIntroSound(option, "Xlu0DuelsIntroMusic_" .. tostring(token), SoundService, true)
+        if token ~= introPlaybackToken or not _introEnabled then
+            if sound then pcall(function() sound:Destroy() end) end
+            return
+        end
+        introPlaybackSound = sound
+        if not sound then _safeNotify("SONG FAILED"); return end
+        sound.TimePosition = 0
+        local loadStart = tick()
+        while sound and not sound.IsLoaded and tick() - loadStart < 10 do task.wait(0.05) end
+        pcall(function() sound:Play() end)
+        task.delay(15, function() if token == introPlaybackToken then stopIntroPlayback() end end)
+    end)
+end
+
+preloadIntroSongs()
+
+-- ---------------- INTRO ANIMATION ----------------
+_G.__Xlu0DuelsRunIntro = function()
+    local introGuiParent = PlayerGui
+    local origSize = FULL_MAIN_SIZE
+    local wasMinimizedBeforeIntro = (_G.__Xlu0DuelsMinimized == true)
+
+    if not _introEnabled then
+        stopIntroPlayback()
+        stopIntroPreview()
+        Main.Size = origSize
+        Main.Visible = not wasMinimizedBeforeIntro
+        MiniFrame.Visible = wasMinimizedBeforeIntro
+        return
+    end
+
+    playIntroMusic()
+    Main.Visible = false
+    MiniFrame.Visible = false
+    Main.Size = UDim2.new(0, 0, 0, 0)
+
+    task.spawn(function()
+        local DARKER_BG    = Color3.fromRGB(5, 5, 8)
+        local WHITE        = Color3.fromRGB(255, 255, 255)
+        local TRAIL_COLOR  = Color3.fromRGB(205, 215, 235)
+
+        local function applyProps(inst, props)
+            for k, v in pairs(props) do
+                if k ~= "Parent" then inst[k] = v end
+            end
+            if props.Parent then inst.Parent = props.Parent end
+            return inst
+        end
+
+        local function new(class, props)
+            return applyProps(Instance.new(class), props)
+        end
+
+        local function tween(obj, duration, props, style, dir)
+            local info = TweenInfo.new(duration, style or Enum.EasingStyle.Quad, dir or Enum.EasingDirection.Out)
+            local t = TweenService:Create(obj, info, props)
+            t:Play()
+            return t
+        end
+
+        local IntroGui = new("ScreenGui", {
+            Name = "Xlu0DuelsIntro",
+            IgnoreGuiInset = true,
+            ResetOnSpawn = false,
+            DisplayOrder = 100,
+            ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+            Parent = introGuiParent,
+        })
+
+        local AdaptIntro = new("Frame", {
+            Name = "AdaptIntro",
+            ZIndex = 1000,
+            Size = UDim2.new(1, 0, 1, 0),
+            BackgroundColor3 = DARKER_BG,
+            BackgroundTransparency = 0.5,
+            BorderSizePixel = 0,
+            Parent = IntroGui,
+        })
+
+        -- Center character artwork removed; keep the title animation unobstructed.
+
+        local IntroTitle = new("TextLabel", {
+            Name = "IntroTitle",
+            ZIndex = 1002,
+            AnchorPoint = Vector2.new(0.5, 0.5),
+            Position = UDim2.new(0.5, 0, 0.42, 0),
+            Size = UDim2.new(0, 430, 0, 90),
+            BackgroundTransparency = 1,
+            Text = "E HUB DUELS",
+            TextColor3 = WHITE,
+            TextStrokeColor3 = Color3.fromRGB(0, 0, 0),
+            TextStrokeTransparency = 0.5,
+            Font = Enum.Font.Arcade,
+            TextSize = 54,
+            TextXAlignment = Enum.TextXAlignment.Center,
+            Parent = AdaptIntro,
+        })
+
+        local IntroTitleSweep = IntroTitle:Clone()
+        IntroTitleSweep.Name = "IntroTitleSweep"
+        IntroTitleSweep.TextColor3 = (_G.Xlu0ThemeColors and _G.Xlu0ThemeColors[_G.Xlu0ThemeName]) or WHITE
+        IntroTitleSweep.TextTransparency = 0
+        IntroTitleSweep.TextStrokeTransparency = 1
+        IntroTitleSweep.ZIndex = IntroTitle.ZIndex + 1
+        IntroTitleSweep.Parent = AdaptIntro
+        _G.Xlu0IntroTitleSweep = IntroTitleSweep
+
+        local IntroSweepGradient = Instance.new("UIGradient")
+        IntroSweepGradient.Rotation = 12
+        IntroSweepGradient.Offset = Vector2.new(-1.25, 0)
+        IntroSweepGradient.Transparency = NumberSequence.new({
+            NumberSequenceKeypoint.new(0.00, 1),
+            NumberSequenceKeypoint.new(0.42, 1),
+            NumberSequenceKeypoint.new(0.50, 0.08),
+            NumberSequenceKeypoint.new(0.58, 1),
+            NumberSequenceKeypoint.new(1.00, 1)
+        })
+        IntroSweepGradient.Parent = IntroTitleSweep
+
+        -- Cinematic title sequence:
+        -- E HUB gets its own close-up, then DUELS gets its close-up.
+        -- Both pull back into view before a slow, heavy concrete smash.
+        IntroTitle.TextTransparency = 1
+        IntroTitleSweep.TextTransparency = 1
+
+        local function makeTitleHalf(name, titleText, startX, startY)
+            local half = new("TextLabel", {
+                Name = name,
+                ZIndex = 1002,
+                AnchorPoint = Vector2.new(0.5, 0.5),
+                Position = UDim2.new(0.5, startX, 0.42, startY),
+                Size = UDim2.new(0, 420, 0, 150),
+                BackgroundTransparency = 1,
+                Text = titleText,
+                TextColor3 = WHITE,
+                TextStrokeColor3 = Color3.fromRGB(0, 0, 0),
+                TextStrokeTransparency = 0.18,
+                Font = Enum.Font.Arcade,
+                TextSize = 66,
+                TextScaled = false,
+                TextXAlignment = Enum.TextXAlignment.Center,
+                Parent = AdaptIntro,
+            })
+            local scale = new("UIScale", {
+                Name = "CinematicScale",
+                Scale = 0.72,
+                Parent = half,
+            })
+            return half, scale
+        end
+
+        local TitleLeft, leftScale = makeTitleHalf("TitleSmashLeft", "E HUB", -610, 0)
+        local TitleRight, rightScale = makeTitleHalf("TitleSmashRight", "PACKET LAGGER", 610, 0)
+
+        local TitleImpactFlash = new("Frame", {
+            Name = "TitleImpactFlash",
+            ZIndex = 1004,
+            AnchorPoint = Vector2.new(0.5, 0.5),
+            Position = UDim2.new(0.5, 0, 0.42, 0),
+            Size = UDim2.new(0, 0, 0, 12),
+            BackgroundColor3 = WHITE,
+            BackgroundTransparency = 0.02,
+            BorderSizePixel = 0,
+            Parent = AdaptIntro,
+        })
+
+        -- A soft dark vignette makes the title close-ups feel like cutscenes.
+        local CinematicShade = new("Frame", {
+            Name = "TitleCinematicShade",
+            ZIndex = 999,
+            Size = UDim2.new(1, 0, 1, 0),
+            BackgroundColor3 = Color3.fromRGB(0, 0, 0),
+            BackgroundTransparency = 0.72,
+            BorderSizePixel = 0,
+            Parent = AdaptIntro,
+        })
+
+        local function playTween(object, duration, props, style, direction)
+            local track = TweenService:Create(
+                object,
+                TweenInfo.new(duration, style or Enum.EasingStyle.Quint, direction or Enum.EasingDirection.InOut),
+                props
+            )
+            track:Play()
+            return track
+        end
+
+        task.spawn(function()
+            task.wait(0.45)
+            if not AdaptIntro.Parent then return end
+
+            -- Word HUB enters from the left and pushes toward the camera.
+            playTween(TitleLeft, 1.35, {
+                Position = UDim2.new(0.5, -185, 0.42, 0),
+            }, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+            playTween(leftScale, 1.35, {Scale = Xlu0AutoMobile and 1.12 or 1.42})
+            task.wait(1.05)
+            if not AdaptIntro.Parent then return end
+            playTween(TitleLeft, 0.65, {Position = UDim2.new(0.5, -205, 0.42, 0)}, Enum.EasingStyle.Sine)
+            task.wait(0.35)
+
+            -- E HUB eases back while DUELS enters for its own close-up.
+            playTween(leftScale, 0.85, {Scale = Xlu0AutoMobile and 0.82 or 0.96})
+            playTween(TitleLeft, 0.85, {Position = UDim2.new(0.5, -285, 0.42, 0)})
+            playTween(TitleRight, 1.35, {
+                Position = UDim2.new(0.5, 185, 0.42, 0),
+            }, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+            playTween(rightScale, 1.35, {Scale = Xlu0AutoMobile and 1.12 or 1.42})
+            task.wait(1.05)
+            if not AdaptIntro.Parent then return end
+            playTween(TitleRight, 0.65, {Position = UDim2.new(0.5, 205, 0.42, 0)}, Enum.EasingStyle.Sine)
+            task.wait(0.35)
+
+            -- The camera pulls back to reveal both words facing each other.
+            playTween(leftScale, 1.15, {Scale = Xlu0AutoMobile and 0.68 or 0.88})
+            playTween(rightScale, 1.15, {Scale = Xlu0AutoMobile and 0.68 or 0.88})
+            playTween(TitleLeft, 1.15, {Position = UDim2.new(0.5, -175, 0.42, 0)})
+            playTween(TitleRight, 1.15, {Position = UDim2.new(0.5, 175, 0.42, 0)})
+            task.wait(1.25)
+            if not AdaptIntro.Parent then return end
+
+            -- Hold for a beat, then both sides accelerate into the collision.
+            task.wait(0.45)
+            local leftHit = playTween(TitleLeft, 0.78, {
+                Position = UDim2.new(0.5, -115, 0.42, 0),
+            }, Enum.EasingStyle.Exponential, Enum.EasingDirection.In)
+            playTween(TitleRight, 0.78, {
+                Position = UDim2.new(0.5, 115, 0.42, 0),
+            }, Enum.EasingStyle.Exponential, Enum.EasingDirection.In)
+            playTween(leftScale, 0.78, {Scale = Xlu0AutoMobile and 0.82 or 1.04}, Enum.EasingStyle.Exponential, Enum.EasingDirection.In)
+            playTween(rightScale, 0.78, {Scale = Xlu0AutoMobile and 0.82 or 1.04}, Enum.EasingStyle.Exponential, Enum.EasingDirection.In)
+            leftHit.Completed:Wait()
+            if not AdaptIntro.Parent then return end
+
+            -- Concrete explosion: large angular slabs and small chips blast
+            -- outward, with a circular dust shockwave at the collision point.
+            local concreteColors = {
+                Color3.fromRGB(93, 96, 103),
+                Color3.fromRGB(125, 128, 135),
+                Color3.fromRGB(66, 69, 76),
+                Color3.fromRGB(151, 153, 158),
+                Color3.fromRGB(108, 108, 105),
+            }
+
+            local shockwave = new("Frame", {
+                Name = "ConcreteShockwave",
+                ZIndex = 1000,
+                AnchorPoint = Vector2.new(0.5, 0.5),
+                Position = UDim2.new(0.5, 0, 0.42, 0),
+                Size = UDim2.new(0, 20, 0, 20),
+                BackgroundTransparency = 1,
+                BorderSizePixel = 0,
+                Parent = AdaptIntro,
+            })
+            new("UICorner", {CornerRadius = UDim.new(1, 0), Parent = shockwave})
+            local shockStroke = new("UIStroke", {
+                Color = Color3.fromRGB(155, 158, 164),
+                Thickness = 8,
+                Transparency = 0.08,
+                Parent = shockwave,
+            })
+            playTween(shockwave, 1.25, {Size = UDim2.new(0, 570, 0, 570)}, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
+            playTween(shockStroke, 1.25, {Thickness = 1, Transparency = 1}, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+
+            local concretePieces = {}
+            for i = 1, 30 do
+                local angle = (math.pi * 2 / 30) * i + (i % 3) * 0.11
+                local distance = 145 + ((i * 43) % 190)
+                local width = 17 + ((i * 13) % 29)
+                local height = 12 + ((i * 17) % 24)
+                local shard = new("Frame", {
+                    Name = "ConcreteSmashChunk" .. i,
+                    ZIndex = 1002,
+                    AnchorPoint = Vector2.new(0.5, 0.5),
+                    Position = UDim2.new(0.5, 0, 0.42, 0),
+                    Size = UDim2.new(0, width, 0, height),
+                    Rotation = (i * 47) % 180,
+                    BackgroundColor3 = concreteColors[((i - 1) % #concreteColors) + 1],
+                    BackgroundTransparency = 0.02,
+                    BorderSizePixel = 0,
+                    Parent = AdaptIntro,
+                })
+                new("UICorner", {CornerRadius = UDim.new(0, 2), Parent = shard})
+                concretePieces[#concretePieces + 1] = shard
+
+                local targetX = math.cos(angle) * distance
+                local targetY = math.sin(angle) * distance * 0.72
+                playTween(shard, 1.35 + (i % 5) * 0.12, {
+                    Position = UDim2.new(0.5, targetX, 0.42, targetY),
+                    Rotation = shard.Rotation + (i % 2 == 0 and 230 or -230),
+                    BackgroundTransparency = 1,
+                    Size = UDim2.new(0, math.max(4, width * 0.42), 0, math.max(4, height * 0.42)),
+                }, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
+            end
+
+            -- Fine rubble follows the heavier slabs for extra depth.
+            for i = 1, 24 do
+                local angle = (math.pi * 2 / 24) * i + 0.07
+                local distance = 75 + ((i * 23) % 150)
+                local chip = new("Frame", {
+                    Name = "ConcreteSmashChip" .. i,
+                    ZIndex = 1003,
+                    AnchorPoint = Vector2.new(0.5, 0.5),
+                    Position = UDim2.new(0.5, 0, 0.42, 0),
+                    Size = UDim2.new(0, 5 + (i % 5) * 2, 0, 5 + (i % 4) * 2),
+                    Rotation = i * 37,
+                    BackgroundColor3 = concreteColors[(i % #concreteColors) + 1],
+                    BackgroundTransparency = 0.03,
+                    BorderSizePixel = 0,
+                    Parent = AdaptIntro,
+                })
+                playTween(chip, 1.0 + (i % 4) * 0.1, {
+                    Position = UDim2.new(0.5, math.cos(angle) * distance, 0.42, math.sin(angle) * distance * 0.78),
+                    Rotation = chip.Rotation + 260,
+                    BackgroundTransparency = 1,
+                    Size = UDim2.new(0, 2, 0, 2),
+                }, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
+            end
+
+            -- Brief impact flash, then the finished title resolves underneath.
+            TitleImpactFlash.Size = UDim2.new(0, 0, 0, 14)
+            playTween(TitleImpactFlash, 0.42, {
+                Size = UDim2.new(0, 620, 0, 14),
+                BackgroundTransparency = 1,
+            }, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
+
+            task.wait(0.75)
+            if not AdaptIntro.Parent then return end
+            TitleLeft:Destroy()
+            TitleRight:Destroy()
+            TitleImpactFlash:Destroy()
+            shockwave:Destroy()
+
+            for _, piece in ipairs(AdaptIntro:GetChildren()) do
+                if piece.Name:match("^ConcreteSmash") then
+                    piece:Destroy()
+                end
+            end
+
+            IntroTitle.TextTransparency = 0
+            IntroTitleSweep.TextTransparency = 0
+            local titleScale = IntroTitle:FindFirstChildOfClass("UIScale")
+            local sweepScale = IntroTitleSweep:FindFirstChildOfClass("UIScale")
+            if titleScale then titleScale.Scale = Xlu0AutoMobile and 0.92 or 1.12 end
+            if sweepScale then sweepScale.Scale = Xlu0AutoMobile and 0.92 or 1.12 end
+            local targetTitleScale = Xlu0AutoMobile and 0.82 or 1.00
+            if titleScale then tween(titleScale, 0.55, {Scale = targetTitleScale}, Enum.EasingStyle.Back) end
+            if sweepScale then tween(sweepScale, 0.55, {Scale = targetTitleScale}, Enum.EasingStyle.Back) end
+            tween(CinematicShade, 0.6, {BackgroundTransparency = 1})
+            task.delay(0.7, function()
+                if CinematicShade and CinematicShade.Parent then
+                    CinematicShade:Destroy()
+                end
+            end)
+        end)
+
+        task.spawn(function()
+            while IntroTitleSweep and IntroTitleSweep.Parent do
+                IntroSweepGradient.Offset = Vector2.new(-1.25, 0)
+                local sweepTween = TweenService:Create(
+                    IntroSweepGradient,
+                    TweenInfo.new(1.2, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut),
+                    {Offset = Vector2.new(1.25, 0)}
+                )
+                sweepTween:Play()
+                sweepTween.Completed:Wait()
+                task.wait(0.8)
+            end
+        end)
+
+
+
+        -- Device scaling for intro text
+        local introTextScaleValue = Xlu0AutoMobile and 0.82 or 1.00
+        for _, obj in ipairs({IntroTitle, IntroTitleSweep, TitleLeft, TitleRight, TapAnywhereLabel}) do
+            local sc = Instance.new("UIScale")
+            sc.Name = "Xlu0AutoDeviceScale"
+            sc.Scale = introTextScaleValue
+            sc.Parent = obj
+        end
+        for _, shadowName in ipairs({"TapAnywhereShadow"}) do
+            local sh = AdaptIntro:FindFirstChild(shadowName)
+            if sh then
+                local sc = Instance.new("UIScale")
+                sc.Name = "Xlu0AutoDeviceScale"
+                sc.Scale = introTextScaleValue
+                sc.Parent = sh
+            end
+        end
+
+        -- Tap catcher
+        local TapCatcher = new("TextButton", {
+            Name = "TapCatcher",
+            ZIndex = 1004,
+            Size = UDim2.new(1, 0, 1, 0),
+            BackgroundTransparency = 1,
+            Text = "",
+            AutoButtonColor = false,
+            Parent = AdaptIntro,
+        })
+
+        local introSkipped = false
+        local TapAnywhere = AdaptIntro:FindFirstChild("TapAnywhere")
+
+        local function skipIntro()
+            if introSkipped then return end
+            introSkipped = true
+            stopIntroPlayback()
+
+            _G.Xlu0IntroTitleSweep = nil
+            tween(AdaptIntro, 0.4, {BackgroundTransparency = 1})
+            for _, child in ipairs(AdaptIntro:GetChildren()) do
+                if child:IsA("ImageLabel") then
+                    tween(child, 0.3, {ImageTransparency = 1})
+                elseif child:IsA("TextLabel") then
+                    tween(child, 0.3, {TextTransparency = 1})
+                elseif child:IsA("Frame") then
+                    tween(child, 0.3, {BackgroundTransparency = 1})
+                    for _, sub in ipairs(child:GetDescendants()) do
+                        if sub:IsA("ImageLabel") then tween(sub, 0.3, {ImageTransparency = 1}) end
+                        if sub:IsA("TextLabel") then tween(sub, 0.3, {TextTransparency = 1}) end
+                    end
+                end
+            end
+
+            task.delay(0.45, function()
+                Main.Visible = true
+                MiniFrame.Visible = false
+                Main.Size = UDim2.new(0, 0, 0, 0)
+                pcall(function()
+                    TweenService:Create(Main, TweenInfo.new(0.7, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {Size = origSize}):Play()
+                end)
+                if IntroGui then IntroGui:Destroy() end
+            end)
+        end
+
+        TapCatcher.MouseButton1Click:Connect(skipIntro)
+
+        task.spawn(function()
+            task.wait(0.2)
+            if introSkipped then return end
+
+            task.wait(0.6)
+            if introSkipped then return end
+
+            -- No center character image: let the cinematic title sequence play cleanly.
+            task.wait(1.2)
+            if introSkipped then return end
+
+            task.spawn(function()
+                while not introSkipped do
+                    tween(TapAnywhere, 0.8, {TextTransparency = 0.5})
+                    task.wait(0.8)
+                    if introSkipped then return end
+                    tween(TapAnywhere, 0.8, {TextTransparency = 0})
+                    task.wait(0.8)
+                end
+            end)
+
+            task.wait(6)
+            if not introSkipped then skipIntro() end
+        end)
+    end)
+end
+
+_G.__Xlu0DuelsRunIntro()
